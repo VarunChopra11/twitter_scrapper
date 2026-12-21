@@ -63,6 +63,10 @@ async def lifespan(app: FastAPI):
 app = FastAPI(lifespan=lifespan)
 
 # -------------------- NEW: Twitter API Client --------------------
+class TwitterServiceDiscontinued(Exception):
+    """No keyword in this run can be queried through the retired service."""
+
+
 def fetch_tweets_for_keyword(keyword: str, max_tweets: int = 20) -> List[Dict[str, Any]]:
     """Fetch tweets for a keyword using Twitter API"""
     logger.info(f"Fetching tweets for keyword: {keyword}")
@@ -89,6 +93,14 @@ def fetch_tweets_for_keyword(keyword: str, max_tweets: int = 20) -> List[Dict[st
             timeout=30
         )
         
+        if response.status_code == 410:
+            try:
+                error = response.json()
+            except ValueError:
+                error = None
+            if isinstance(error, dict) and error.get("code") == "service_discontinued":
+                raise TwitterServiceDiscontinued("TwitterAPI.io returned 410 service_discontinued")
+
         if response.status_code != 200:
             logger.error(f"API request failed: {response.status_code} - {response.text}")
             return []
@@ -98,6 +110,8 @@ def fetch_tweets_for_keyword(keyword: str, max_tweets: int = 20) -> List[Dict[st
         logger.info(f"Fetched {len(tweets)} tweets for {keyword}")
         return tweets[:max_tweets]
         
+    except TwitterServiceDiscontinued:
+        raise
     except Exception as e:
         logger.error(f"Error fetching tweets for {keyword}: {str(e)}")
         return []
@@ -146,6 +160,8 @@ def get_keyword_data(keyword: str) -> Dict[str, Any]:
                 "negative": negative_count
             }
         }
+    except TwitterServiceDiscontinued:
+        raise
     except Exception as e:
         logger.error(f"Error analyzing {keyword}: {str(e)}")
         return {"keyword": keyword, "error": str(e)}
@@ -183,6 +199,9 @@ def run_analytics_and_store():
                 )
                 logger.info(f"Stored data for {keyword}")
 
+            except TwitterServiceDiscontinued:
+                # Use the job's failure path without discarding earlier $push updates.
+                raise
             except Exception as e:
                 error_msg = f"Failed to process {keyword}: {str(e)}"
                 logger.error(error_msg)
@@ -226,6 +245,10 @@ async def get_analytics():
                 logger.info(f"Processing keyword: {keyword}")
                 result = get_keyword_data(keyword)
                 results.append(result)
+            except TwitterServiceDiscontinued as e:
+                # Keep the list shape and one result per configured keyword.
+                results.extend({"keyword": key, "error": str(e)} for key in KEYWORDS[len(results):])
+                break
             except Exception as e:
                 error_msg = f"Failed to process {keyword}: {str(e)}"
                 logger.error(error_msg)
